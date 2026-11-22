@@ -26,6 +26,37 @@ def health_check():
     return {"status": "ok"}
 
 
+def download_from_link(video_url: str, src_path: str):
+    base_cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--no-warnings",
+        "--user-agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "-f",
+        "best[height<=720][ext=mp4]/best[height<=480][ext=mp4]/best[ext=mp4]/best",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        src_path,
+    ]
+
+    # Try standard fetch first, then mobile/android client fallback for YouTube
+    attempts = [
+        base_cmd + [video_url],
+        base_cmd + ["--extractor-args", "youtube:player_client=android,web", video_url],
+    ]
+
+    last_err = ""
+    for cmd in attempts:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode == 0 and os.path.exists(src_path) and os.path.getsize(src_path) > 0:
+            return
+        last_err = (proc.stderr or proc.stdout or "").strip()[-400:]
+
+    raise RuntimeError(last_err or "Link download blocked by source platform")
+
+
 def render_single_clip(args):
     src_path, job_id, idx, start_sec, duration, quality, base_url = args
     width, height = (720, 1280) if quality == "720p" else (360, 640)
@@ -40,17 +71,28 @@ def render_single_clip(args):
     cmd = [
         "ffmpeg",
         "-y",
-        "-ss", str(max(0.0, float(start_sec))),
-        "-t", str(int(duration)),
-        "-i", src_path,
-        "-vf", vf_chain,
-        "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-threads", "2",
-        "-crf", crf,
-        "-c:a", "aac",
-        "-b:a", "96k",
-        "-movflags", "+faststart",
+        "-ss",
+        str(max(0.0, float(start_sec))),
+        "-t",
+        str(int(duration)),
+        "-i",
+        src_path,
+        "-vf",
+        vf_chain,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-threads",
+        "2",
+        "-crf",
+        crf,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "96k",
+        "-movflags",
+        "+faststart",
         out_path,
     ]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -90,15 +132,7 @@ async def generate_5_reels(
             with open(src_path, "wb") as f:
                 f.write(content)
         elif video_url:
-            cmd_dl = [
-                "yt-dlp",
-                "--no-playlist",
-                "-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best",
-                "--merge-output-format", "mp4",
-                "-o", source_path if "source_path" in locals() else src_path,
-                video_url,
-            ]
-            subprocess.run(cmd_dl, check=True)
+            download_from_link(video_url.strip(), src_path)
         else:
             raise HTTPException(status_code=400, detail="Provide video_url or upload a file")
 
@@ -113,7 +147,6 @@ async def generate_5_reels(
             tasks.append((src_path, job_id, i, st, duration, "360p", clean_base))
             tasks.append((src_path, job_id, i, st, duration, "720p", clean_base))
 
-        # max_workers=2 prevents RAM spike on Render free tier
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [
                 (t[2], t[5], executor.submit(render_single_clip, t))
@@ -126,10 +159,15 @@ async def generate_5_reels(
 
     except HTTPException:
         raise
+    except RuntimeError as e:
+        raise HTTPException(
+            status_code=422,
+            detail=f"লিংক থেকে ভিডিও নামানো ব্লক হয়েছে: {str(e)}",
+        )
     except subprocess.CalledProcessError:
         raise HTTPException(
             status_code=422,
-            detail="এই লিংক বা ফাইল থেকে সরাসরি ভিডিও কাটা যায়নি। অনুগ্রহ করে একটি সাধারণ MP4 ভিডিও ফাইল আপলোড করে দেখুন।",
+            detail="ভিডিও কাটার সময় সমস্যা হয়েছে। অনুগ্রহ করে অন্য লিংক বা ছোট MP4 ফাইল দিয়ে চেষ্টা করুন।",
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"সার্ভার প্রসেসিং ত্রুটি: {str(e)}")
