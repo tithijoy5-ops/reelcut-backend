@@ -21,6 +21,11 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
 
 
+@app.get("/")
+def root_check():
+    return {"status": "ok", "service": "Reelcut API"}
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -35,7 +40,7 @@ def download_from_link(video_url: str, src_path: str):
         "--user-agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "-f",
-        "best[height<=480][ext=mp4]/best[height<=720][ext=mp4]/best[ext=mp4]/best",
+        "best[height<=720][ext=mp4]/best[height<=480][ext=mp4]/best[ext=mp4]/best",
         "--merge-output-format",
         "mp4",
         "-o",
@@ -56,7 +61,7 @@ def download_from_link(video_url: str, src_path: str):
             return
         last_err = (proc.stderr or proc.stdout or "").strip()[-400:]
 
-    raise RuntimeError(last_err or "Link download blocked by source platform")
+    raise RuntimeError(last_err or "Link download failed")
 
 
 def render_single_clip(args):
@@ -64,7 +69,10 @@ def render_single_clip(args):
     out_name = f"{job_id}_reel{idx}_720p.mp4"
     out_path = os.path.join(OUTPUT_DIR, out_name)
 
-    vf_chain = "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2"
+    vf_chain = (
+        "scale=720:1280:force_original_aspect_ratio=decrease,"
+        "pad=720:1280:(ow-iw)/2:(oh-ih)/2"
+    )
     cmd = [
         "ffmpeg",
         "-y",
@@ -96,11 +104,10 @@ def render_single_clip(args):
     return f"{base_url}/files/{out_name}"
 
 
-@app.post("/api/generate-5-reels")
 @app.post("/api/download-720p")
 async def download_720p_video(
     video_url: str = Form(...),
-    base_url: str = Form(...),
+    base_url: str = Form(default="https://reelcut-backend-d7ua.onrender.com"),
 ):
     clean_url = video_url.strip()
     if not clean_url:
@@ -112,7 +119,7 @@ async def download_720p_video(
 
     try:
         download_from_link(clean_url, out_path)
-        clean_base = base_url.rstrip("/")
+        clean_base = (base_url or "https://reelcut-backend-d7ua.onrender.com").rstrip("/")
         return {
             "status": "success",
             "quality": "720p",
@@ -130,11 +137,13 @@ async def download_720p_video(
             detail=f"ডাউনলোড এরর: {str(e)}",
         )
 
+
+@app.post("/api/generate-5-reels")
 async def generate_5_reels(
     video_url: str = Form(default=""),
     start_times: str = Form(...),
     duration: int = Form(...),
-    base_url: str = Form(...),
+    base_url: str = Form(default="https://reelcut-backend-d7ua.onrender.com"),
     file: UploadFile | None = File(default=None),
 ):
     if duration not in (20, 25, 30, 40):
@@ -166,7 +175,7 @@ async def generate_5_reels(
         else:
             raise HTTPException(status_code=400, detail="Provide video_url or upload a file")
 
-        clean_base = base_url.rstrip("/")
+        clean_base = (base_url or "https://reelcut-backend-d7ua.onrender.com").rstrip("/")
         tasks = [
             (src_path, job_id, i, st, duration, clean_base)
             for i, st in enumerate(starts, start=1)
