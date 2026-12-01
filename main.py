@@ -97,6 +97,39 @@ def render_single_clip(args):
 
 
 @app.post("/api/generate-5-reels")
+@app.post("/api/download-720p")
+async def download_720p_video(
+    video_url: str = Form(...),
+    base_url: str = Form(...),
+):
+    clean_url = video_url.strip()
+    if not clean_url:
+        raise HTTPException(status_code=400, detail="ভিডিও লিংক দিন")
+
+    job_id = str(uuid.uuid4())[:8]
+    out_name = f"download_{job_id}_720p.mp4"
+    out_path = os.path.join(OUTPUT_DIR, out_name)
+
+    try:
+        download_from_link(clean_url, out_path)
+        clean_base = base_url.rstrip("/")
+        return {
+            "status": "success",
+            "quality": "720p",
+            "download_url": f"{clean_base}/files/{out_name}",
+            "filename": out_name,
+        }
+    except RuntimeError as e:
+        raise HTTPException(
+            status_code=422,
+            detail=f"এই লিংক থেকে ভিডিও ডাউনলোড করা যায়নি: {str(e)}",
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"ডাউনলোড এরর: {str(e)}",
+        )
+
 async def generate_5_reels(
     video_url: str = Form(default=""),
     start_times: str = Form(...),
